@@ -15,6 +15,7 @@ import { AttendanceModule } from './attendance/attendance.module';
 import { SeedService } from './seed/seed.service';
 import { User } from './users/user.entity';
 import { EventsModule } from './events/events.module';
+import { SubscriptionsModule } from './subscriptions/subscriptions.module';
 
 @Module({
   imports: [
@@ -53,6 +54,8 @@ import { EventsModule } from './events/events.module';
     AttendanceModule,
 
     EventsModule,
+
+    SubscriptionsModule,
   ],
   providers: [SeedService], // 👈 IMPORTANTE
 })

@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 
 import { PlansService } from './plans.service';
-import { PlanType } from './plan.entity';
+import type { CreatePlanData } from './plans.service';
 
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
@@ -22,26 +22,19 @@ import { UserRole } from '../users/user-role.enum';
 export class PlansController {
   constructor(private readonly plansService: PlansService) {}
 
+  // =====================================================
+  // CREAR PLAN
+  // =====================================================
+
   @Post()
   @Roles(UserRole.ADMIN)
-  create(
-    @Body()
-    body: {
-      name: string;
-      classesPerWeek: number;
-      type: PlanType;
-      weekdayStartHour?: string;
-      weekdayEndHour?: string;
-      saturdayStartHour?: string;
-      saturdayEndHour?: string;
-      schedules?: {
-        dayOfWeek: string;
-        hour: string;
-      }[];
-    },
-  ) {
+  create(@Body() body: CreatePlanData) {
     return this.plansService.create(body);
   }
+
+  // =====================================================
+  // LISTAR PLANES
+  // =====================================================
 
   @Get()
   @Roles(UserRole.ADMIN, UserRole.TEACHER, UserRole.STUDENT)
@@ -49,11 +42,19 @@ export class PlansController {
     return this.plansService.findAll();
   }
 
+  // =====================================================
+  // DETALLE PLAN
+  // =====================================================
+
   @Get(':id')
   @Roles(UserRole.ADMIN, UserRole.TEACHER, UserRole.STUDENT)
   findOne(@Param('id', ParseIntPipe) id: number) {
     return this.plansService.findOne(id);
   }
+
+  // =====================================================
+  // ELIMINAR PLAN
+  // =====================================================
 
   @Delete(':id')
   @Roles(UserRole.ADMIN)

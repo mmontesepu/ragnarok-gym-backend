@@ -3,10 +3,46 @@ import { Injectable, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
-import { Plan, PlanType } from './plan.entity';
-import { PlanSchedule } from './plan-schedule.entity';
+import {
+  Plan,
+  PlanType,
+  CommercialPlanType,
+  PlanFrequencyType,
+  PlanTimeRange,
+} from './plan.entity';
 
+import { PlanSchedule } from './plan-schedule.entity';
 import { validateHour } from '../common/utils/date.util';
+
+// =====================================================
+// INTERFAZ PARA CREACIÓN DE PLANES
+// =====================================================
+
+export interface CreatePlanData {
+  name: string;
+  type: PlanType;
+
+  classesPerWeek?: number;
+  classesPerMonth?: number;
+
+  commercialType?: CommercialPlanType;
+  frequencyType?: PlanFrequencyType;
+
+  price?: number;
+  active?: boolean;
+
+  weekdayStartHour?: string;
+  weekdayEndHour?: string;
+  saturdayStartHour?: string;
+  saturdayEndHour?: string;
+
+  timeRanges?: PlanTimeRange[];
+
+  schedules?: {
+    dayOfWeek: string;
+    hour: string;
+  }[];
+}
 
 @Injectable()
 export class PlansService {
@@ -15,23 +51,20 @@ export class PlansService {
     private readonly planRepository: Repository<Plan>,
   ) {}
 
+  private readonly allowedDays = [
+    'MONDAY',
+    'TUESDAY',
+    'WEDNESDAY',
+    'THURSDAY',
+    'FRIDAY',
+    'SATURDAY',
+  ];
+
   // =====================================================
   // CREAR PLAN
   // =====================================================
 
-  async create(data: {
-    name: string;
-    classesPerWeek: number;
-    type: PlanType;
-    weekdayStartHour?: string;
-    weekdayEndHour?: string;
-    saturdayStartHour?: string;
-    saturdayEndHour?: string;
-    schedules?: {
-      dayOfWeek: string;
-      hour: string;
-    }[];
-  }) {
+  async create(data: CreatePlanData) {
     // ===================================================
     // VALIDACIONES GENERALES
     // ===================================================
@@ -44,24 +77,291 @@ export class PlansService {
       throw new BadRequestException('Tipo de plan inválido');
     }
 
+    const commercialType = data.commercialType ?? null;
+
     if (
-      !Number.isInteger(data.classesPerWeek) ||
-      data.classesPerWeek < 0 ||
-      (data.type !== PlanType.FREE && data.classesPerWeek === 0)
+      commercialType !== null &&
+      !Object.values(CommercialPlanType).includes(commercialType)
     ) {
-      throw new BadRequestException('Cantidad de clases por semana inválida');
+      throw new BadRequestException('Tipo comercial de plan inválido');
+    }
+
+    const frequencyType =
+      data.frequencyType ??
+      (commercialType === CommercialPlanType.PERSONALIZED ||
+      commercialType === CommercialPlanType.OPEN_GYM
+        ? PlanFrequencyType.MONTHLY
+        : PlanFrequencyType.WEEKLY);
+
+    if (!Object.values(PlanFrequencyType).includes(frequencyType)) {
+      throw new BadRequestException('Tipo de frecuencia inválido');
     }
 
     const requiresTeacher =
       data.type === PlanType.PERSONALIZED || data.type === PlanType.CLASS;
 
+    const classesPerWeek =
+      data.classesPerWeek ??
+      (commercialType === CommercialPlanType.GYM_RAT ? 5 : 0);
+
+    const classesPerMonth = data.classesPerMonth ?? null;
+
     // ===================================================
-    // VALIDACIONES FREE
+    // VALIDACIÓN DE PRECIO
     // ===================================================
 
-    if (data.type === PlanType.FREE) {
+    if (
+      data.price !== undefined &&
+      (!Number.isInteger(data.price) || data.price < 0)
+    ) {
+      throw new BadRequestException(
+        'El precio del plan debe ser un entero positivo o cero',
+      );
+    }
+
+    if (data.active !== undefined && typeof data.active !== 'boolean') {
+      throw new BadRequestException('El estado activo debe ser booleano');
+    }
+
+    // ===================================================
+    // VALIDACIÓN DE FRECUENCIA
+    // ===================================================
+
+    if (!Number.isInteger(classesPerWeek) || classesPerWeek < 0) {
+      throw new BadRequestException('Cantidad de clases por semana inválida');
+    }
+
+    if (frequencyType === PlanFrequencyType.MONTHLY) {
+      if (
+        classesPerMonth === null ||
+        !Number.isInteger(classesPerMonth) ||
+        classesPerMonth <= 0
+      ) {
+        throw new BadRequestException(
+          'Debes indicar una cantidad válida de clases mensuales',
+        );
+      }
+    } else {
+      if (classesPerMonth !== null) {
+        throw new BadRequestException(
+          'Un plan semanal no debe tener saldo mensual',
+        );
+      }
+
+      if (data.type !== PlanType.FREE && classesPerWeek === 0) {
+        throw new BadRequestException('Cantidad de clases por semana inválida');
+      }
+    }
+
+    // ===================================================
+    // VALIDACIÓN PERSONALIZADO
+    // ===================================================
+
+    if (commercialType === CommercialPlanType.PERSONALIZED) {
+      const allowedClasses = [1, 2, 3, 4, 5, 6, 8, 12, 16, 20];
+
+      if (data.type !== PlanType.PERSONALIZED) {
+        throw new BadRequestException(
+          'Personalizado requiere tipo PERSONALIZED',
+        );
+      }
+
+      if (frequencyType !== PlanFrequencyType.MONTHLY) {
+        throw new BadRequestException(
+          'Personalizado debe tener frecuencia mensual',
+        );
+      }
+
+      if (
+        classesPerMonth === null ||
+        !allowedClasses.includes(classesPerMonth)
+      ) {
+        throw new BadRequestException(
+          'Cantidad de clases no permitida para Personalizado',
+        );
+      }
+    }
+
+    // ===================================================
+    // VALIDACIÓN OPEN GYM
+    // ===================================================
+
+    if (commercialType === CommercialPlanType.OPEN_GYM) {
+      const allowedClasses = [1, 2, 3, 4, 5, 8, 12, 16, 20];
+
+      if (data.type !== PlanType.FREE) {
+        throw new BadRequestException('Open Gym requiere tipo FREE');
+      }
+
+      if (frequencyType !== PlanFrequencyType.MONTHLY) {
+        throw new BadRequestException('Open Gym debe tener frecuencia mensual');
+      }
+
+      if (
+        classesPerMonth === null ||
+        !allowedClasses.includes(classesPerMonth)
+      ) {
+        throw new BadRequestException(
+          'Cantidad de pases no permitida para Open Gym',
+        );
+      }
+    }
+
+    // ===================================================
+    // VALIDACIÓN GYM RAT
+    // ===================================================
+
+    if (commercialType === CommercialPlanType.GYM_RAT) {
+      if (data.type !== PlanType.FREE) {
+        throw new BadRequestException('Gym Rat requiere tipo FREE');
+      }
+
+      if (frequencyType !== PlanFrequencyType.WEEKLY) {
+        throw new BadRequestException('Gym Rat debe tener frecuencia semanal');
+      }
+
+      if (classesPerWeek !== 5) {
+        throw new BadRequestException(
+          'Gym Rat permite 4 días de semana más sábado',
+        );
+      }
+    }
+
+    // ===================================================
+    // VALIDACIÓN CLASS
+    // ===================================================
+
+    if (
+      commercialType === CommercialPlanType.CLASS &&
+      data.type !== PlanType.CLASS
+    ) {
+      throw new BadRequestException('Las clases grupales requieren tipo CLASS');
+    }
+
+    if (
+      data.type === PlanType.CLASS &&
+      frequencyType !== PlanFrequencyType.WEEKLY
+    ) {
+      throw new BadRequestException(
+        'Las clases grupales mantienen frecuencia semanal',
+      );
+    }
+
+    // ===================================================
+    // VALIDACIÓN NUEVOS RANGOS HORARIOS
+    // ===================================================
+
+    const normalizedTimeRanges: PlanTimeRange[] = [];
+
+    if (data.timeRanges !== undefined) {
+      if (!Array.isArray(data.timeRanges)) {
+        throw new BadRequestException(
+          'Los rangos horarios deben ser un listado',
+        );
+      }
+
+      const seen = new Set<string>();
+
+      for (const range of data.timeRanges) {
+        if (typeof range?.dayOfWeek !== 'string') {
+          throw new BadRequestException('Día de la semana inválido');
+        }
+
+        const day = range.dayOfWeek.toUpperCase();
+
+        if (!this.allowedDays.includes(day)) {
+          throw new BadRequestException(`Día inválido: ${day}`);
+        }
+
+        if (
+          typeof range.startHour !== 'string' ||
+          typeof range.endHour !== 'string'
+        ) {
+          throw new BadRequestException(
+            'Debes indicar las horas de inicio y término',
+          );
+        }
+
+        validateHour(range.startHour);
+        validateHour(range.endHour);
+
+        if (range.startHour >= range.endHour) {
+          throw new BadRequestException(`Rango horario inválido para ${day}`);
+        }
+
+        if (
+          range.timeRange !== undefined &&
+          range.timeRange !== 'AM' &&
+          range.timeRange !== 'PM'
+        ) {
+          throw new BadRequestException('Franja horaria inválida');
+        }
+
+        if (
+          commercialType === CommercialPlanType.GYM_RAT &&
+          day !== 'SATURDAY' &&
+          !range.timeRange
+        ) {
+          throw new BadRequestException(
+            'Gym Rat requiere franja AM o PM entre semana',
+          );
+        }
+
+        if (
+          commercialType !== CommercialPlanType.GYM_RAT &&
+          range.timeRange !== undefined
+        ) {
+          throw new BadRequestException(
+            'Las franjas AM y PM son exclusivas de Gym Rat',
+          );
+        }
+
+        const key = `${day}-${range.timeRange ?? 'GENERAL'}`;
+
+        if (seen.has(key)) {
+          throw new BadRequestException(`Rango horario duplicado: ${key}`);
+        }
+
+        seen.add(key);
+
+        normalizedTimeRanges.push({
+          dayOfWeek: day,
+          startHour: range.startHour,
+          endHour: range.endHour,
+          ...(range.timeRange ? { timeRange: range.timeRange } : {}),
+        });
+      }
+    }
+
+    // ===================================================
+    // HORARIOS OBLIGATORIOS PARA NUEVOS PLANES
+    // ===================================================
+
+    if (
+      commercialType !== null &&
+      commercialType !== CommercialPlanType.CLASS &&
+      normalizedTimeRanges.length === 0
+    ) {
+      throw new BadRequestException(
+        'Debes configurar los rangos horarios del plan',
+      );
+    }
+
+    // ===================================================
+    // COMPATIBILIDAD CON HORARIOS FREE ANTERIORES
+    // ===================================================
+
+    if (data.type === PlanType.FREE && normalizedTimeRanges.length === 0) {
       if (!data.weekdayStartHour || !data.weekdayEndHour) {
         throw new BadRequestException('FREE debe tener rango horario semana');
+      }
+    }
+
+    if (data.weekdayStartHour || data.weekdayEndHour) {
+      if (!data.weekdayStartHour || !data.weekdayEndHour) {
+        throw new BadRequestException(
+          'Debes configurar ambas horas de la semana',
+        );
       }
 
       validateHour(data.weekdayStartHour);
@@ -70,25 +370,25 @@ export class PlansService {
       if (data.weekdayStartHour >= data.weekdayEndHour) {
         throw new BadRequestException('Rango horario semanal inválido');
       }
+    }
 
-      if (data.saturdayStartHour || data.saturdayEndHour) {
-        if (!data.saturdayStartHour || !data.saturdayEndHour) {
-          throw new BadRequestException(
-            'Debes configurar ambas horas del sábado',
-          );
-        }
+    if (data.saturdayStartHour || data.saturdayEndHour) {
+      if (!data.saturdayStartHour || !data.saturdayEndHour) {
+        throw new BadRequestException(
+          'Debes configurar ambas horas del sábado',
+        );
+      }
 
-        validateHour(data.saturdayStartHour);
-        validateHour(data.saturdayEndHour);
+      validateHour(data.saturdayStartHour);
+      validateHour(data.saturdayEndHour);
 
-        if (data.saturdayStartHour >= data.saturdayEndHour) {
-          throw new BadRequestException('Rango horario del sábado inválido');
-        }
+      if (data.saturdayStartHour >= data.saturdayEndHour) {
+        throw new BadRequestException('Rango horario del sábado inválido');
       }
     }
 
     // ===================================================
-    // VALIDACIONES CLASS
+    // HORARIOS DE CLASES GRUPALES
     // ===================================================
 
     const normalizedSchedules: {
@@ -101,15 +401,6 @@ export class PlansService {
         throw new BadRequestException('CLASS debe tener horarios definidos');
       }
 
-      const allowedDays = [
-        'MONDAY',
-        'TUESDAY',
-        'WEDNESDAY',
-        'THURSDAY',
-        'FRIDAY',
-        'SATURDAY',
-      ];
-
       const seen = new Set<string>();
 
       for (const schedule of data.schedules) {
@@ -119,7 +410,7 @@ export class PlansService {
 
         const day = schedule.dayOfWeek.toUpperCase();
 
-        if (!allowedDays.includes(day)) {
+        if (!this.allowedDays.includes(day)) {
           throw new BadRequestException(`Día inválido: ${day}`);
         }
 
@@ -149,13 +440,26 @@ export class PlansService {
 
       const plan = repository.create({
         name: data.name.trim(),
-        classesPerWeek: data.classesPerWeek,
-        requiresTeacher,
         type: data.type,
+
+        classesPerWeek,
+        classesPerMonth,
+
+        commercialType,
+        frequencyType,
+
+        price: data.price ?? null,
+        active: data.active ?? true,
+
+        requiresTeacher,
+
         weekdayStartHour: data.weekdayStartHour,
         weekdayEndHour: data.weekdayEndHour,
         saturdayStartHour: data.saturdayStartHour,
         saturdayEndHour: data.saturdayEndHour,
+
+        timeRanges:
+          normalizedTimeRanges.length > 0 ? normalizedTimeRanges : null,
       });
 
       const savedPlan = await repository.save(plan);
@@ -183,13 +487,26 @@ export class PlansService {
       return {
         id: savedPlan.id,
         name: savedPlan.name,
-        classesPerWeek: savedPlan.classesPerWeek,
         type: savedPlan.type,
+
+        classesPerWeek: savedPlan.classesPerWeek,
+        classesPerMonth: savedPlan.classesPerMonth,
+
+        commercialType: savedPlan.commercialType,
+        frequencyType: savedPlan.frequencyType,
+
+        price: savedPlan.price,
+        active: savedPlan.active,
+
         requiresTeacher: savedPlan.requiresTeacher,
+
         weekdayStartHour: savedPlan.weekdayStartHour,
         weekdayEndHour: savedPlan.weekdayEndHour,
         saturdayStartHour: savedPlan.saturdayStartHour,
         saturdayEndHour: savedPlan.saturdayEndHour,
+
+        timeRanges: savedPlan.timeRanges,
+
         schedules: scheduleEntities.map((s) => ({
           dayOfWeek: s.dayOfWeek,
           hour: s.hour,
