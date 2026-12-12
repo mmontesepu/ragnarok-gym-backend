@@ -3,10 +3,14 @@ import {
   PrimaryGeneratedColumn,
   Column,
   ManyToOne,
-  Unique, // 🔧 NUEVO
+  Unique,
+  JoinColumn,
+  Index,
 } from 'typeorm';
+
 import { Student } from '../students/student.entity';
 import { ScheduleSlot } from '../schedule-slots/schedule-slot.entity';
+import { StudentSubscription } from '../subscriptions/student-subscription.entity';
 
 export enum BookingStatus {
   BOOKED = 'BOOKED',
@@ -15,7 +19,8 @@ export enum BookingStatus {
 }
 
 @Entity('bookings')
-@Unique('uq_booking_student_slot_date', ['student', 'slot', 'date']) // 🔧 NUEVO
+@Unique('uq_booking_student_slot_date', ['student', 'slot', 'date'])
+@Index('idx_booking_subscription', ['subscriptionId'])
 export class Booking {
   @PrimaryGeneratedColumn()
   id: number;
@@ -27,7 +32,7 @@ export class Booking {
   slot: ScheduleSlot;
 
   @Column({ type: 'date' })
-  date: string; // YYYY-MM-DD
+  date: string;
 
   @Column({
     type: 'enum',
@@ -35,4 +40,21 @@ export class Booking {
     default: BookingStatus.BOOKED,
   })
   status: BookingStatus;
+
+  // =====================================================
+  // NUEVO: MENSUALIDAD ASOCIADA
+  // =====================================================
+
+  @Column({
+    type: 'integer',
+    nullable: true,
+  })
+  subscriptionId: number | null;
+
+  @ManyToOne(() => StudentSubscription, {
+    nullable: true,
+    onDelete: 'RESTRICT',
+  })
+  @JoinColumn({ name: 'subscriptionId' })
+  subscription: StudentSubscription | null;
 }

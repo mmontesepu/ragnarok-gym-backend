@@ -5,8 +5,11 @@ import {
   ManyToOne,
   JoinColumn,
   Unique,
+  Index,
 } from 'typeorm';
+
 import { Student } from '../students/student.entity';
+import { StudentSubscription } from '../subscriptions/student-subscription.entity';
 
 export enum FreeScheduleStatus {
   BOOKED = 'BOOKED',
@@ -16,6 +19,7 @@ export enum FreeScheduleStatus {
 
 @Entity('free_schedules')
 @Unique('uq_free_schedule_student_date', ['studentId', 'date'])
+@Index('idx_free_schedule_subscription', ['subscriptionId'])
 export class FreeSchedule {
   @PrimaryGeneratedColumn()
   id: number;
@@ -29,11 +33,17 @@ export class FreeSchedule {
   @Column()
   studentId: number;
 
-  @ManyToOne(() => Student, { onDelete: 'CASCADE', eager: true })
+  @ManyToOne(() => Student, {
+    onDelete: 'CASCADE',
+    eager: true,
+  })
   @JoinColumn({ name: 'studentId' })
   student: Student;
 
-  // ✅ NUEVO: estado asistencia
+  // =====================================================
+  // ESTADO DE ASISTENCIA
+  // =====================================================
+
   @Column({
     type: 'enum',
     enum: FreeScheduleStatus,
@@ -41,7 +51,26 @@ export class FreeSchedule {
   })
   status: FreeScheduleStatus;
 
-  // ✅ NUEVO: cuándo asistió (si aplica)
-  @Column({ type: 'timestamptz', nullable: true })
+  @Column({
+    type: 'timestamptz',
+    nullable: true,
+  })
   attendedAt: Date | null;
+
+  // =====================================================
+  // NUEVO: MENSUALIDAD ASOCIADA
+  // =====================================================
+
+  @Column({
+    type: 'integer',
+    nullable: true,
+  })
+  subscriptionId: number | null;
+
+  @ManyToOne(() => StudentSubscription, {
+    nullable: true,
+    onDelete: 'RESTRICT',
+  })
+  @JoinColumn({ name: 'subscriptionId' })
+  subscription: StudentSubscription | null;
 }
