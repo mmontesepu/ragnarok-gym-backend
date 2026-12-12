@@ -18,6 +18,11 @@ import {
   FreeScheduleStatus,
 } from '../free-schedules/free-schedule.entity';
 
+import {
+  StudentSubscription,
+  SubscriptionStatus,
+} from '../subscriptions/student-subscription.entity';
+import { PlanFrequencyType, CommercialPlanType } from '../plans/plan.entity';
 import { Student } from '../students/student.entity';
 import { User } from '../users/user.entity';
 import { UserRole } from '../users/user-role.enum';
@@ -108,6 +113,13 @@ export class AttendanceService {
       throw new BadRequestException('La reserva ya no está disponible');
     }
 
+    await this.validateSubscription(
+      this.dataSource.manager,
+      booking.student.id,
+      booking.subscriptionId,
+      booking.date,
+    );
+
     return this.createToken('BOOKING', bookingId, date);
   }
 
@@ -136,12 +148,60 @@ export class AttendanceService {
       throw new BadRequestException('La reserva ya no está disponible');
     }
 
+    await this.validateSubscription(
+      this.dataSource.manager,
+      free.student.id,
+      free.subscriptionId,
+      free.date,
+    );
+
     return this.createToken('FREE', freeId, date);
   }
 
   // =====================================================
   // CREAR TOKEN UUID
   // =====================================================
+
+  private async validateSubscription(
+    manager: EntityManager,
+    studentId: number,
+    subscriptionId: number | null,
+    date: string,
+  ): Promise<void> {
+    const student = await manager.getRepository(Student).findOne({
+      where: { id: studentId },
+      relations: ['user', 'plan'],
+    });
+    if (!student) throw new BadRequestException('Alumno no encontrado');
+    this.validateActiveStudent(student);
+    if (!student.plan)
+      throw new BadRequestException('Alumno sin plan asignado');
+    const required =
+      student.plan.frequencyType === PlanFrequencyType.MONTHLY ||
+      student.plan.commercialType === CommercialPlanType.GYM_RAT;
+    if (subscriptionId == null) {
+      if (required)
+        throw new BadRequestException('Reserva sin mensualidad asociada');
+      return;
+    }
+    const subscription = await manager
+      .getRepository(StudentSubscription)
+      .findOne({
+        where: { id: subscriptionId },
+      });
+    if (
+      !subscription ||
+      subscription.studentId !== studentId ||
+      subscription.planId !== student.plan.id ||
+      subscription.status !== SubscriptionStatus.ACTIVE ||
+      date < subscription.startDate ||
+      date >= subscription.endDate
+    ) {
+      throw new BadRequestException(
+        'La mensualidad de la reserva no está vigente',
+      );
+    }
+  }
 
   private async createToken(
     type: 'BOOKING' | 'FREE',
@@ -338,6 +398,12 @@ export class AttendanceService {
       if (pendingBookings.length === 1) {
         const booking = pendingBookings[0];
 
+        await this.validateSubscription(
+          manager,
+          student.id,
+          booking.subscriptionId,
+          booking.date,
+        );
         await this.markBookingAttended(manager, booking.id);
 
         return {
@@ -351,6 +417,12 @@ export class AttendanceService {
       // 10. Registrar asistencia plan libre
       const free = pendingFree[0];
 
+      await this.validateSubscription(
+        manager,
+        student.id,
+        free.subscriptionId,
+        free.date,
+      );
       await this.markFreeAttended(manager, free.id);
 
       return {
@@ -434,6 +506,12 @@ export class AttendanceService {
           throw new ForbiddenException('No estás autorizado para esta reserva');
         }
 
+        await this.validateSubscription(
+          manager,
+          booking.student.id,
+          booking.subscriptionId,
+          booking.date,
+        );
         await this.markBookingAttended(manager, booking.id);
       }
 
@@ -456,6 +534,12 @@ export class AttendanceService {
           throw new BadRequestException('Fecha de reserva incorrecta');
         }
 
+        await this.validateSubscription(
+          manager,
+          free.student.id,
+          free.subscriptionId,
+          free.date,
+        );
         await this.markFreeAttended(manager, free.id);
       } else {
         throw new BadRequestException('Tipo de reserva inválido');
