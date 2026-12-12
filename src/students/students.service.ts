@@ -6,7 +6,13 @@ import {
 } from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource, QueryFailedError } from 'typeorm';
+import {
+  Repository,
+  DataSource,
+  QueryFailedError,
+  EntityManager,
+  Not,
+} from 'typeorm';
 import { Student } from './student.entity';
 import { UsersService } from '../users/users.service';
 import { UserRole } from '../users/user-role.enum';
@@ -19,6 +25,21 @@ import { Teacher } from '../teachers/teacher.entity';
 import { WeekDay } from './week-day.enum';
 import { FreeSchedule } from '../free-schedules/free-schedule.entity';
 import { UpdateStudentAdminDto } from './dto/update-student-admin.dto';
+import {
+  Plan,
+  PlanFrequencyType,
+  CommercialPlanType,
+} from '../plans/plan.entity';
+import {
+  StudentSubscription,
+  SubscriptionStatus,
+} from '../subscriptions/student-subscription.entity';
+import {
+  getTodayChile,
+  validateHour,
+  validateDate,
+} from '../common/utils/date.util';
+import { ScheduleSlot } from '../schedule-slots/schedule-slot.entity';
 import { hashPassword } from '../auth/password.util';
 
 @Injectable()
@@ -34,6 +55,72 @@ export class StudentsService {
     @InjectRepository(FreeSchedule)
     private readonly freeScheduleRepo: Repository<FreeSchedule>,
   ) {}
+
+  private usesSubscription(plan: Plan): boolean {
+    return (
+      plan.frequencyType === PlanFrequencyType.MONTHLY ||
+      plan.commercialType === CommercialPlanType.GYM_RAT
+    );
+  }
+
+  private validateNewPlan(plan: Plan): void {
+    if (!plan.active) throw new BadRequestException('Plan inactivo');
+    if (
+      this.usesSubscription(plan) &&
+      process.env.SUBSCRIPTIONS_WRITE_ENABLED !== 'true'
+    ) {
+      throw new BadRequestException('Planes comerciales aún no habilitados');
+    }
+  }
+
+  private async lockStudent(
+    manager: EntityManager,
+    id: number,
+  ): Promise<Student> {
+    const locked = await manager
+      .getRepository(Student)
+      .createQueryBuilder('student')
+      .where('student.id = :id', { id })
+      .setLock('pessimistic_write')
+      .getOne();
+    if (!locked) throw new NotFoundException('Alumno no encontrado');
+    const student = await manager.findOne(Student, {
+      where: { id },
+      relations: ['user', 'plan', 'teacher'],
+    });
+    if (!student) throw new NotFoundException('Alumno no encontrado');
+    return student;
+  }
+
+  private async validateFixedSlot(
+    manager: EntityManager,
+    teacher: Teacher,
+    hour: string,
+  ): Promise<void> {
+    validateHour(hour);
+    if (!teacher.active) throw new BadRequestException('Profesor inactivo');
+    const slot = await manager.findOne(ScheduleSlot, {
+      where: { teacher: { id: teacher.id }, hour, active: true },
+    });
+    if (!slot)
+      throw new BadRequestException('Horario no disponible para el profesor');
+  }
+
+  private async clearFutureBookings(
+    manager: EntityManager,
+    studentId: number,
+  ): Promise<void> {
+    for (const table of ['bookings', 'free_schedules']) {
+      await manager
+        .createQueryBuilder()
+        .delete()
+        .from(table)
+        .where('"studentId" = :studentId', { studentId })
+        .andWhere('"date" > :today', { today: getTodayChile() })
+        .andWhere('"status" = :status', { status: 'BOOKED' })
+        .execute();
+    }
+  }
 
   // ======================================================
   // NUEVO — NORMALIZAR Y VALIDAR RUT CHILENO
@@ -145,6 +232,13 @@ export class StudentsService {
       throw new BadRequestException('Plan not found');
     }
 
+    this.validateNewPlan(plan);
+    if (this.usesSubscription(plan)) {
+      throw new BadRequestException(
+        'Utiliza la creación administrativa para planes comerciales',
+      );
+    }
+
     const teacher = await this.teachersService.findOne(teacherId);
 
     if (!teacher) {
@@ -208,6 +302,8 @@ export class StudentsService {
         throw new BadRequestException('Plan not found');
       }
 
+      this.validateNewPlan(plan);
+
       let teacher: Teacher | null = null;
       let fixedHour: string | null = null;
 
@@ -236,10 +332,17 @@ export class StudentsService {
           },
         });
 
-        if (count >= 5) {
+        if (!this.usesSubscription(plan) && count >= 5) {
           throw new BadRequestException('Horario lleno');
         }
 
+        if (this.usesSubscription(plan)) {
+          await this.validateFixedSlot(
+            queryRunner.manager,
+            teacher,
+            dto.fixedHour,
+          );
+        }
         fixedHour = dto.fixedHour;
       }
 
@@ -388,14 +491,7 @@ export class StudentsService {
     await queryRunner.startTransaction();
 
     try {
-      const student = await queryRunner.manager.findOne(Student, {
-        where: { id: studentId },
-        relations: ['user', 'plan', 'teacher'],
-      });
-
-      if (!student) {
-        throw new NotFoundException('Student not found');
-      }
+      const student = await this.lockStudent(queryRunner.manager, studentId);
 
       const willBeActive = !student.active;
 
@@ -410,33 +506,7 @@ export class StudentsService {
 
       // 2. Si se bloquea, limpiar ocupaciones futuras
       if (!willBeActive) {
-        const todayIso = new Date().toISOString().slice(0, 10);
-
-        // Eliminar reservas futuras
-        await queryRunner.manager
-          .createQueryBuilder()
-          .delete()
-          .from('bookings')
-          .where('"studentId" = :studentId', {
-            studentId: student.id,
-          })
-          .andWhere('"date" >= :today', {
-            today: todayIso,
-          })
-          .execute();
-
-        // Eliminar horarios libres futuros
-        await queryRunner.manager
-          .createQueryBuilder()
-          .delete()
-          .from(FreeSchedule)
-          .where('"studentId" = :studentId', {
-            studentId: student.id,
-          })
-          .andWhere('"date" >= :today', {
-            today: todayIso,
-          })
-          .execute();
+        await this.clearFutureBookings(queryRunner.manager, student.id);
       }
 
       // 3. Guardar alumno
@@ -481,71 +551,83 @@ export class StudentsService {
     weekDays: WeekDay[],
     fixedHour: string,
   ) {
-    const student = await this.findByUserId(userId);
-
-    if (!student) {
-      throw new NotFoundException('Student not found');
-    }
-
-    const plan = student.plan;
-
-    // ==============================
-    // PERSONALIZED
-    // ==============================
-
-    if (plan.type === 'PERSONALIZED') {
-      if (weekDays.length !== plan.classesPerWeek) {
-        throw new BadRequestException(
-          `Debes seleccionar ${plan.classesPerWeek} días`,
-        );
-      }
-
-      // Solo guarda días, no modifica la hora
-      student.weekDays = weekDays;
-
-      return this.studentRepo.save(student);
-    }
-
-    // ==============================
-    // FREE
-    // ==============================
-
-    if (plan.type === 'FREE') {
-      if (!fixedHour) {
-        throw new BadRequestException('Debes seleccionar horario');
-      }
-
-      if (weekDays.length !== plan.classesPerWeek) {
-        throw new BadRequestException(
-          `Debes seleccionar ${plan.classesPerWeek} días`,
-        );
-      }
-
-      // Validar rango horario
+    return this.dataSource.transaction(async (manager) => {
+      const found = await this.findByUserId(userId);
+      if (!found) throw new NotFoundException('Student not found');
+      const student = await this.lockStudent(manager, found.id);
       if (
-        fixedHour < plan.weekdayStartHour ||
-        fixedHour > plan.weekdayEndHour
+        student.user?.id !== userId ||
+        !student.active ||
+        !student.user.active
       ) {
-        throw new BadRequestException('Horario fuera de rango del plan');
+        throw new BadRequestException('Alumno inactivo o no autorizado');
+      }
+      if (this.usesSubscription(student.plan)) {
+        throw new BadRequestException(
+          'Utiliza la agenda de reservas por fecha para tu plan comercial',
+        );
       }
 
-      student.weekDays = weekDays;
-      student.fixedHour = fixedHour;
+      const plan = student.plan;
 
-      return this.studentRepo.save(student);
-    }
+      // ==============================
+      // PERSONALIZED
+      // ==============================
 
-    // ==============================
-    // CLASS
-    // ==============================
+      if (plan.type === 'PERSONALIZED') {
+        if (weekDays.length !== plan.classesPerWeek) {
+          throw new BadRequestException(
+            `Debes seleccionar ${plan.classesPerWeek} días`,
+          );
+        }
 
-    if (plan.type === 'CLASS') {
-      throw new BadRequestException(
-        'Este plan se agenda por clases, no por perfil',
-      );
-    }
+        // Solo guarda días, no modifica la hora
+        student.weekDays = weekDays;
 
-    throw new BadRequestException('Tipo de plan no válido');
+        return manager.save(Student, student);
+      }
+
+      // ==============================
+      // FREE
+      // ==============================
+
+      if (plan.type === 'FREE') {
+        if (!fixedHour) {
+          throw new BadRequestException('Debes seleccionar horario');
+        }
+
+        if (weekDays.length !== plan.classesPerWeek) {
+          throw new BadRequestException(
+            `Debes seleccionar ${plan.classesPerWeek} días`,
+          );
+        }
+
+        // Validar rango horario
+        if (
+          fixedHour < plan.weekdayStartHour ||
+          fixedHour > plan.weekdayEndHour
+        ) {
+          throw new BadRequestException('Horario fuera de rango del plan');
+        }
+
+        student.weekDays = weekDays;
+        student.fixedHour = fixedHour;
+
+        return manager.save(Student, student);
+      }
+
+      // ==============================
+      // CLASS
+      // ==============================
+
+      if (plan.type === 'CLASS') {
+        throw new BadRequestException(
+          'Este plan se agenda por clases, no por perfil',
+        );
+      }
+
+      throw new BadRequestException('Tipo de plan no válido');
+    });
   }
 
   // ======================================================
@@ -553,36 +635,56 @@ export class StudentsService {
   // ======================================================
 
   async addFreeSchedule(userId: number, date: string, hour: string) {
-    const student = await this.findByUserId(userId);
-
-    if (!student) {
-      throw new NotFoundException('Student not found');
-    }
-
-    if (student.plan.type !== 'FREE') {
-      throw new BadRequestException('Solo planes FREE pueden usar esto');
-    }
-
-    const plan = student.plan;
-
-    // Validar rango horario
-    if (hour < plan.weekdayStartHour || hour > plan.weekdayEndHour) {
-      throw new BadRequestException('Horario fuera de rango del plan');
-    }
-
-    await this.freeScheduleRepo
-      .createQueryBuilder()
-      .insert()
-      .into(FreeSchedule)
-      .values({
-        studentId: student.id,
-        date,
-        hour,
-      })
-      .onConflict('("studentId","date") DO UPDATE SET "hour" = EXCLUDED."hour"')
-      .execute();
-
-    return { ok: true };
+    return this.dataSource.transaction(async (manager) => {
+      const found = await this.findByUserId(userId);
+      if (!found) throw new NotFoundException('Student not found');
+      const student = await this.lockStudent(manager, found.id);
+      if (
+        student.user?.id !== userId ||
+        !student.active ||
+        !student.user.active
+      ) {
+        throw new BadRequestException('Alumno inactivo o no autorizado');
+      }
+      if (student.plan.type !== 'FREE')
+        throw new BadRequestException('Solo planes FREE pueden usar esto');
+      if (this.usesSubscription(student.plan)) {
+        throw new BadRequestException(
+          'Utiliza el servicio de reservas libres para tu plan comercial',
+        );
+      }
+      validateDate(date);
+      validateHour(hour);
+      if (date < getTodayChile()) throw new BadRequestException('Fecha pasada');
+      const day = new Date(`${date}T00:00:00Z`).getUTCDay();
+      if (day === 0) throw new BadRequestException('Domingo no disponible');
+      const start =
+        day === 6
+          ? student.plan.saturdayStartHour
+          : student.plan.weekdayStartHour;
+      const end =
+        day === 6 ? student.plan.saturdayEndHour : student.plan.weekdayEndHour;
+      if (!start || !end || hour < start || hour > end)
+        throw new BadRequestException('Horario fuera de rango del plan');
+      const repo = manager.getRepository(FreeSchedule);
+      const existing = await repo
+        .createQueryBuilder('schedule')
+        .setLock('pessimistic_write')
+        .where('schedule.studentId = :id AND schedule.date = :date', {
+          id: student.id,
+          date,
+        })
+        .getOne();
+      if (
+        existing &&
+        (existing.status !== 'BOOKED' || existing.subscriptionId != null)
+      ) {
+        throw new BadRequestException('Reserva protegida');
+      }
+      if (existing) await repo.update(existing.id, { hour });
+      else await repo.insert({ studentId: student.id, date, hour });
+      return { ok: true };
+    });
   }
 
   // ======================================================
@@ -590,112 +692,145 @@ export class StudentsService {
   // ======================================================
 
   async updateFromAdmin(studentId: number, dto: UpdateStudentAdminDto) {
-    const student = await this.studentRepo.findOne({
-      where: { id: studentId },
-      relations: ['user', 'plan', 'teacher'],
-    });
-
-    if (!student) {
-      throw new NotFoundException('Student not found');
-    }
-
-    // Actualizar nombre
-    if (dto.firstName !== undefined) {
-      student.firstName = dto.firstName;
-    }
-
-    // Actualizar apellido
-    if (dto.lastName !== undefined) {
-      student.lastName = dto.lastName;
-    }
-
-    // ======================================================
-    // NUEVO — ACTUALIZAR RUT DEL ALUMNO
-    // ======================================================
-
-    if (dto.rut !== undefined) {
-      const rut = this.normalizeRut(dto.rut);
-
-      if (!rut) {
-        throw new BadRequestException('Debes ingresar un RUT válido');
-      }
-
-      const existingStudent = await this.studentRepo.findOne({
-        where: { rut },
-      });
-
-      if (existingStudent && existingStudent.id !== student.id) {
-        throw new ConflictException(
-          'Ya existe otro alumno registrado con ese RUT',
-        );
-      }
-
-      student.rut = rut;
-    }
-
-    // ======================================================
-    // ACTUALIZAR PLAN
-    // ======================================================
-
-    if (dto.planId) {
-      const plan = await this.plansService.findOne(dto.planId);
-
-      if (!plan) {
-        throw new BadRequestException('Plan not found');
-      }
-
-      student.plan = plan;
-
-      if (!plan.requiresTeacher) {
-        student.teacher = null;
-        student.fixedHour = null;
-      }
-    }
-
-    // ======================================================
-    // ACTUALIZAR PROFESOR Y HORARIO
-    // ======================================================
-
-    if (student.plan.requiresTeacher) {
-      if (dto.teacherId) {
-        const teacher = await this.teachersService.findOne(dto.teacherId);
-
-        if (!teacher) {
-          throw new BadRequestException('Teacher not found');
-        }
-
-        student.teacher = teacher;
-      }
-
-      if (dto.fixedHour) {
-        if (!student.teacher) {
-          throw new BadRequestException('Student has no teacher assigned');
-        }
-
-        const count = await this.studentRepo.count({
-          where: {
-            teacher: { id: student.teacher.id },
-            fixedHour: dto.fixedHour,
-            active: true,
-          },
-        });
-
-        if (count >= 5) {
-          throw new BadRequestException('Horario lleno');
-        }
-
-        student.fixedHour = dto.fixedHour;
-      }
-    }
-
-    // ======================================================
-    // ACTUALIZAR ESTADO Y GUARDAR
-    // ======================================================
-
     try {
       return await this.dataSource.transaction(async (manager) => {
+        const student = await this.lockStudent(manager, studentId);
+        const originalPlan = student.plan;
+        const changesAssignment =
+          (dto.planId !== undefined && dto.planId !== originalPlan.id) ||
+          (dto.teacherId !== undefined &&
+            dto.teacherId !== student.teacher?.id) ||
+          (dto.fixedHour !== undefined && dto.fixedHour !== student.fixedHour);
+        if (changesAssignment) {
+          const pending = await manager
+            .getRepository(StudentSubscription)
+            .createQueryBuilder('subscription')
+            .where('subscription.studentId = :studentId', { studentId })
+            .andWhere('subscription.status = :status', {
+              status: SubscriptionStatus.ACTIVE,
+            })
+            .andWhere('subscription.endDate > :today', {
+              today: getTodayChile(),
+            })
+            .getCount();
+          if (pending)
+            throw new ConflictException(
+              'Existe una mensualidad vigente o futura; regulariza antes de cambiar la asignación',
+            );
+        }
+
+        // Actualizar nombre
+        if (dto.firstName !== undefined) {
+          student.firstName = dto.firstName;
+        }
+
+        // Actualizar apellido
+        if (dto.lastName !== undefined) {
+          student.lastName = dto.lastName;
+        }
+
+        // ======================================================
+        // NUEVO — ACTUALIZAR RUT DEL ALUMNO
+        // ======================================================
+
+        if (dto.rut !== undefined) {
+          const rut = this.normalizeRut(dto.rut);
+
+          if (!rut) {
+            throw new BadRequestException('Debes ingresar un RUT válido');
+          }
+
+          const existingStudent = await manager.findOne(Student, {
+            where: { rut },
+          });
+
+          if (existingStudent && existingStudent.id !== student.id) {
+            throw new ConflictException(
+              'Ya existe otro alumno registrado con ese RUT',
+            );
+          }
+
+          student.rut = rut;
+        }
+
+        // ======================================================
+        // ACTUALIZAR PLAN
+        // ======================================================
+
+        if (dto.planId) {
+          const plan = await this.plansService.findOne(dto.planId);
+
+          if (!plan) {
+            throw new BadRequestException('Plan not found');
+          }
+
+          if (plan.id !== originalPlan.id) this.validateNewPlan(plan);
+          student.plan = plan;
+
+          if (!plan.requiresTeacher) {
+            student.teacher = null;
+            student.fixedHour = null;
+          }
+        }
+
+        // ======================================================
+        // ACTUALIZAR PROFESOR Y HORARIO
+        // ======================================================
+
+        if (student.plan.requiresTeacher) {
+          if (dto.teacherId) {
+            const teacher = await this.teachersService.findOne(dto.teacherId);
+
+            if (!teacher) {
+              throw new BadRequestException('Teacher not found');
+            }
+
+            student.teacher = teacher;
+          }
+
+          if (dto.fixedHour) {
+            if (!student.teacher) {
+              throw new BadRequestException('Student has no teacher assigned');
+            }
+
+            const count = await manager.count(Student, {
+              where: {
+                teacher: { id: student.teacher.id },
+                fixedHour: dto.fixedHour,
+                active: true,
+                id: Not(student.id),
+              },
+            });
+
+            if (!this.usesSubscription(student.plan) && count >= 5) {
+              throw new BadRequestException('Horario lleno');
+            }
+
+            student.fixedHour = dto.fixedHour;
+          }
+        }
+
+        // ======================================================
+        // ACTUALIZAR ESTADO Y GUARDAR
+        // ======================================================
+
+        if (changesAssignment && this.usesSubscription(student.plan)) {
+          if (student.plan.type === 'PERSONALIZED') {
+            if (!student.teacher || !student.fixedHour)
+              throw new BadRequestException(
+                'Personalizado requiere profesor y horario',
+              );
+            await this.validateFixedSlot(
+              manager,
+              student.teacher,
+              student.fixedHour,
+            );
+          }
+          student.weekDays = [];
+        }
         if (dto.active !== undefined) {
           student.active = dto.active;
+          if (!dto.active) await this.clearFutureBookings(manager, student.id);
 
           if (student.user) {
             student.user.active = dto.active;
