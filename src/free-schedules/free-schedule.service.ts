@@ -2,10 +2,11 @@ import { Injectable, BadRequestException } from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
 
-import { Repository, Between, EntityManager } from 'typeorm';
+import { Repository, EntityManager } from 'typeorm';
 
 import { StudentsService } from '../students/students.service';
 import { Student } from '../students/student.entity';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 
 import { FreeSchedule, FreeScheduleStatus } from './free-schedule.entity';
 
@@ -23,6 +24,7 @@ export class FreeScheduleService {
     private readonly repo: Repository<FreeSchedule>,
 
     private readonly studentsService: StudentsService,
+    private readonly subscriptionsService: SubscriptionsService,
   ) {}
 
   // =====================================================
@@ -63,6 +65,8 @@ export class FreeScheduleService {
 
     const plan = student.plan;
 
+    if (this.subscriptionsService.usesSubscription(plan)) return;
+
     const start = day === 6 ? plan.saturdayStartHour : plan.weekdayStartHour;
 
     const end = day === 6 ? plan.saturdayEndHour : plan.weekdayEndHour;
@@ -97,6 +101,12 @@ export class FreeScheduleService {
     if (!student || !student.active) {
       throw new BadRequestException('Alumno no disponible');
     }
+    return this.validateStudent(
+      await manager.getRepository(Student).findOne({
+        where: { id: studentId },
+        relations: ['user', 'plan'],
+      }),
+    );
   }
 
   // =====================================================
@@ -116,14 +126,9 @@ export class FreeScheduleService {
   // =====================================================
 
   async saveDay(studentId: number, date: string, hour: string) {
-    const student = this.validateStudent(
-      await this.studentsService.findOne(studentId),
-    );
-
-    this.validateSchedule(student, date, hour);
-
     return this.repo.manager.transaction(async (manager) => {
-      await this.lockStudent(manager, studentId);
+      const student = await this.lockStudent(manager, studentId);
+      this.validateSchedule(student, date, hour);
 
       const repository = manager.getRepository(FreeSchedule);
 
@@ -143,6 +148,25 @@ export class FreeScheduleService {
           );
         }
 
+        const subscription =
+          await this.subscriptionsService.resolveBookingSubscription(
+            manager,
+            student,
+            date,
+            hour,
+          );
+        if (subscription && existing.subscriptionId !== subscription.id) {
+          throw new BadRequestException('Reserva sin mensualidad compatible');
+        }
+        if (
+          subscription &&
+          date === getTodayChile() &&
+          existing.hour !== hour
+        ) {
+          throw new BadRequestException(
+            'No puedes modificar una reserva del mismo día',
+          );
+        }
         existing.hour = hour;
 
         await repository.save(existing);
@@ -153,7 +177,14 @@ export class FreeScheduleService {
         };
       }
 
+      const subscription = await this.subscriptionsService.validateBooking(
+        manager,
+        student,
+        date,
+        hour,
+      );
       await repository.insert({
+        subscriptionId: subscription?.id ?? null,
         studentId,
         date,
         hour,
@@ -199,7 +230,8 @@ export class FreeScheduleService {
         throw new BadRequestException('Registro de agenda inválido');
       }
 
-      this.validateSchedule(student, item.date, item.hour);
+      validateDate(item.date);
+      validateHour(item.hour);
 
       if (item.date < from || item.date > to) {
         throw new BadRequestException(
@@ -217,7 +249,12 @@ export class FreeScheduleService {
     }
 
     return this.repo.manager.transaction(async (manager) => {
-      await this.lockStudent(manager, student.id);
+      const locked = await this.lockStudent(manager, student.id);
+      if (locked.user.id !== userId)
+        throw new BadRequestException('Alumno no autorizado');
+      const commercial = this.subscriptionsService.usesSubscription(
+        locked.plan,
+      );
 
       const repository = manager.getRepository(FreeSchedule);
 
@@ -235,7 +272,14 @@ export class FreeScheduleService {
       // Proteger registros históricos y asistencias
 
       for (const item of existing) {
-        if (item.date < today) {
+        if (item.date < today || (commercial && item.date === today)) {
+          const hour = requested.get(item.date);
+          if (hour !== undefined && hour !== item.hour) {
+            throw new BadRequestException(
+              `No puedes modificar la reserva del ${item.date}`,
+            );
+          }
+          requested.delete(item.date);
           continue;
         }
 
@@ -265,6 +309,7 @@ export class FreeScheduleService {
       // Actualizar o crear reservas pendientes
 
       for (const [date, hour] of requested) {
+        this.validateSchedule(locked, date, hour);
         const current = existingByDate.get(date);
 
         if (current) {
@@ -272,6 +317,16 @@ export class FreeScheduleService {
             continue;
           }
 
+          const subscription =
+            await this.subscriptionsService.resolveBookingSubscription(
+              manager,
+              locked,
+              date,
+              hour,
+            );
+          if (subscription && current.subscriptionId !== subscription.id) {
+            throw new BadRequestException('Reserva sin mensualidad compatible');
+          }
           if (current.hour !== hour) {
             await repository.update(
               {
@@ -285,7 +340,14 @@ export class FreeScheduleService {
           continue;
         }
 
+        const subscription = await this.subscriptionsService.validateBooking(
+          manager,
+          locked,
+          date,
+          hour,
+        );
         await repository.insert({
+          subscriptionId: subscription?.id ?? null,
           studentId: student.id,
           date,
           hour,

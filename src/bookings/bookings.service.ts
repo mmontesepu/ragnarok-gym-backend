@@ -9,6 +9,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 
 import { Repository, DataSource, EntityManager, Between } from 'typeorm';
 
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { Booking, BookingStatus } from './booking.entity';
 
 import { Student } from '../students/student.entity';
@@ -36,6 +37,7 @@ export class BookingsService {
     private readonly bookingRepo: Repository<Booking>,
 
     private readonly dataSource: DataSource,
+    private readonly subscriptionsService: SubscriptionsService,
   ) {}
 
   // =====================================================
@@ -221,11 +223,7 @@ export class BookingsService {
 
     validateDate(dto.weekStart);
 
-    if (
-      !Array.isArray(dto.days) ||
-      dto.days.length === 0 ||
-      dto.days.length > 6
-    ) {
+    if (!Array.isArray(dto.days) || dto.days.length > 6) {
       throw new BadRequestException('Debes seleccionar entre 1 y 6 días');
     }
 
@@ -256,6 +254,13 @@ export class BookingsService {
       const student = await this.lockStudentByUser(manager, userId);
 
       this.validateStudent(student, 'PERSONALIZED');
+
+      if (
+        days.length === 0 &&
+        !this.subscriptionsService.usesSubscription(student.plan)
+      ) {
+        throw new BadRequestException('Debes seleccionar al menos un día');
+      }
 
       if (!student.fixedHour) {
         throw new BadRequestException('Alumno sin horario fijo asignado');
@@ -594,8 +599,9 @@ export class BookingsService {
     }
 
     if (
-      !Number.isInteger(student.plan.classesPerWeek) ||
-      student.plan.classesPerWeek <= 0
+      !this.subscriptionsService.usesSubscription(student.plan) &&
+      (!Number.isInteger(student.plan.classesPerWeek) ||
+        student.plan.classesPerWeek <= 0)
     ) {
       throw new BadRequestException(
         'El plan no tiene clases semanales disponibles',
@@ -690,6 +696,30 @@ export class BookingsService {
   // INSERTAR RESERVA INDIVIDUAL
   // =====================================================
 
+  private async validateCapacity(
+    manager: EntityManager,
+    slot: ScheduleSlot,
+    date: string,
+  ): Promise<void> {
+    const locked = await manager
+      .getRepository(ScheduleSlot)
+      .createQueryBuilder('slot')
+      .where('slot.id = :id', { id: slot.id })
+      .setLock('pessimistic_write')
+      .getOne();
+    if (!locked || !locked.active) {
+      throw new BadRequestException('Horario no disponible');
+    }
+    const count = await manager.getRepository(Booking).count({
+      where: { slot: { id: slot.id }, date },
+    });
+    if (count >= locked.maxCapacity) {
+      throw new BadRequestException(
+        'No hay cupos disponibles para ese horario',
+      );
+    }
+  }
+
   private async insertSingleBooking(
     manager: EntityManager,
     student: Student,
@@ -725,24 +755,36 @@ export class BookingsService {
       );
     }
 
-    const weeklyCount = await repository.count({
-      where: {
-        student: {
-          id: student.id,
-        },
-        date: Between(from, to),
-      },
-    });
+    const subscription = await this.subscriptionsService.validateBooking(
+      manager,
+      student,
+      date,
+      this.normalizeHour(slot.hour),
+    );
 
-    if (weeklyCount >= student.plan.classesPerWeek) {
-      throw new BadRequestException('Límite semanal alcanzado');
+    if (!subscription) {
+      const weeklyCount = await repository.count({
+        where: {
+          student: {
+            id: student.id,
+          },
+          date: Between(from, to),
+        },
+      });
+
+      if (weeklyCount >= student.plan.classesPerWeek) {
+        throw new BadRequestException('Límite semanal alcanzado');
+      }
     }
+
+    await this.validateCapacity(manager, slot, date);
 
     const booking = repository.create({
       student,
       slot,
       date,
       status: BookingStatus.BOOKED,
+      subscriptionId: subscription?.id ?? null,
     });
 
     return repository.save(booking);
@@ -820,7 +862,10 @@ export class BookingsService {
 
     const protectedBookings = existing.filter(
       (booking) =>
-        booking.date < today || booking.status !== BookingStatus.BOOKED,
+        booking.date < today ||
+        booking.status !== BookingStatus.BOOKED ||
+        (this.subscriptionsService.usesSubscription(student.plan) &&
+          booking.date === today),
     );
 
     const protectedDates = new Set(
@@ -860,7 +905,10 @@ export class BookingsService {
 
     const finalCount = protectedBookings.length + requestedMap.size;
 
-    if (finalCount > student.plan.classesPerWeek) {
+    if (
+      !this.subscriptionsService.usesSubscription(student.plan) &&
+      finalCount > student.plan.classesPerWeek
+    ) {
       throw new BadRequestException(
         `Límite semanal alcanzado. Tu plan permite ${student.plan.classesPerWeek} clases`,
       );
@@ -872,7 +920,9 @@ export class BookingsService {
 
     const mutableBookings = existing.filter(
       (booking) =>
-        booking.date >= today && booking.status === BookingStatus.BOOKED,
+        !protectedDates.has(booking.date) &&
+        booking.date >= today &&
+        booking.status === BookingStatus.BOOKED,
     );
 
     const keptDates = new Set<string>();
@@ -931,6 +981,23 @@ export class BookingsService {
       }
 
       if (keptDates.has(date)) {
+        if (this.subscriptionsService.usesSubscription(student.plan)) {
+          const subscription =
+            await this.subscriptionsService.resolveBookingSubscription(
+              manager,
+              student,
+              date,
+              hour,
+            );
+          const kept = mutableBookings.find(
+            (b) => b.date === date && !toDelete.includes(b.id),
+          );
+          if (!subscription || kept?.subscriptionId !== subscription.id) {
+            throw new ConflictException(
+              'La reserva existente requiere regularización de mensualidad',
+            );
+          }
+        }
         continue;
       }
 
@@ -970,17 +1037,8 @@ export class BookingsService {
     // INSERTAR NUEVAS RESERVAS
     // ===================================================
 
-    if (toInsert.length > 0) {
-      const bookings = toInsert.map((item) =>
-        repository.create({
-          student,
-          slot: item.slot,
-          date: item.date,
-          status: BookingStatus.BOOKED,
-        }),
-      );
-
-      await repository.save(bookings);
+    for (const item of toInsert) {
+      await this.insertSingleBooking(manager, student, item.slot, item.date);
     }
 
     // ===================================================
