@@ -696,11 +696,25 @@ export class StudentsService {
       return await this.dataSource.transaction(async (manager) => {
         const student = await this.lockStudent(manager, studentId);
         const originalPlan = student.plan;
+        if (
+          dto.planId !== undefined &&
+          (!Number.isInteger(dto.planId) || dto.planId <= 0)
+        ) {
+          throw new BadRequestException('Plan inválido');
+        }
         const changesAssignment =
           (dto.planId !== undefined && dto.planId !== originalPlan.id) ||
-          (dto.teacherId !== undefined &&
-            dto.teacherId !== student.teacher?.id) ||
-          (dto.fixedHour !== undefined && dto.fixedHour !== student.fixedHour);
+          (dto.teacherId != null && dto.teacherId !== student.teacher?.id) ||
+          (dto.fixedHour != null && dto.fixedHour !== student.fixedHour);
+        if (
+          changesAssignment &&
+          this.usesSubscription(originalPlan) &&
+          process.env.SUBSCRIPTIONS_WRITE_ENABLED !== 'true'
+        ) {
+          throw new BadRequestException(
+            'Planes comerciales aún no habilitados',
+          );
+        }
         if (changesAssignment) {
           const pending = await manager
             .getRepository(StudentSubscription)
@@ -813,6 +827,32 @@ export class StudentsService {
         // ======================================================
         // ACTUALIZAR ESTADO Y GUARDAR
         // ======================================================
+
+        // No cambiar asignaciones comerciales con reservas pendientes.
+        if (
+          changesAssignment &&
+          (this.usesSubscription(originalPlan) ||
+            this.usesSubscription(student.plan))
+        ) {
+          for (const table of ['bookings', 'free_schedules']) {
+            const pending = await manager
+              .createQueryBuilder()
+              .select('1', 'pending')
+              .from(table, 'reservation')
+              .where('reservation."studentId" = :studentId', { studentId })
+              .andWhere('reservation."date" >= :today', {
+                today: getTodayChile(),
+              })
+              .andWhere('reservation."status" = :status', { status: 'BOOKED' })
+              .limit(1)
+              .getRawOne();
+            if (pending) {
+              throw new ConflictException(
+                'Existen reservas pendientes; regulariza antes de cambiar la asignación',
+              );
+            }
+          }
+        }
 
         if (changesAssignment && this.usesSubscription(student.plan)) {
           if (student.plan.type === 'PERSONALIZED') {

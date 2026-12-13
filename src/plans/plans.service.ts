@@ -1,4 +1,9 @@
-import { Injectable, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -106,21 +111,23 @@ export class PlansService {
 
     const classesPerMonth = data.classesPerMonth ?? null;
 
-    // ===================================================
-    // VALIDACIÓN DE PRECIO
-    // ===================================================
-
-    if (
-      data.price !== undefined &&
-      (!Number.isInteger(data.price) || data.price < 0)
-    ) {
-      throw new BadRequestException(
-        'El precio del plan debe ser un entero positivo o cero',
-      );
-    }
-
     if (data.active !== undefined && typeof data.active !== 'boolean') {
       throw new BadRequestException('El estado activo debe ser booleano');
+    }
+
+    const active = data.active ?? true;
+    const usesSubscription =
+      frequencyType === PlanFrequencyType.MONTHLY ||
+      commercialType === CommercialPlanType.GYM_RAT;
+
+    if (
+      usesSubscription &&
+      active &&
+      process.env.SUBSCRIPTIONS_WRITE_ENABLED !== 'true'
+    ) {
+      throw new ServiceUnavailableException(
+        'La activación de planes con mensualidad aún no está habilitada',
+      );
     }
 
     // ===================================================
@@ -448,8 +455,8 @@ export class PlansService {
         commercialType,
         frequencyType,
 
-        price: data.price ?? null,
-        active: data.active ?? true,
+        price: null,
+        active,
 
         requiresTeacher,
 
@@ -521,6 +528,7 @@ export class PlansService {
 
   findAll() {
     return this.planRepository.find({
+      where: { active: true },
       relations: ['schedules'],
     });
   }
@@ -540,7 +548,36 @@ export class PlansService {
   // ELIMINAR PLAN
   // =====================================================
 
-  remove(id: number) {
-    return this.planRepository.delete(id);
+  async findActive(id: number): Promise<Plan> {
+    const plan = await this.planRepository.findOne({
+      where: { id, active: true },
+      relations: ['schedules'],
+    });
+
+    if (!plan) {
+      throw new BadRequestException('El plan no existe o está inactivo');
+    }
+
+    if (
+      (plan.frequencyType === PlanFrequencyType.MONTHLY ||
+        plan.commercialType === CommercialPlanType.GYM_RAT) &&
+      process.env.SUBSCRIPTIONS_WRITE_ENABLED !== 'true'
+    ) {
+      throw new ServiceUnavailableException(
+        'La asignación de planes con mensualidad aún no está habilitada',
+      );
+    }
+
+    return plan;
+  }
+
+  async remove(id: number) {
+    const result = await this.planRepository.update(id, { active: false });
+
+    if (!result.affected) {
+      throw new NotFoundException('Plan no encontrado');
+    }
+
+    return result;
   }
 }
