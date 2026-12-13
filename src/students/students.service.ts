@@ -39,6 +39,19 @@ export class StudentsService {
   // NUEVO — NORMALIZAR Y VALIDAR RUT CHILENO
   // ======================================================
 
+  private assertLegacyPlan(student: Student): void {
+    const plan = student.plan;
+    if (
+      !plan ||
+      plan.commercialType != null ||
+      plan.frequencyType !== 'WEEKLY'
+    ) {
+      throw new BadRequestException(
+        'Este plan requiere la nueva versión del sistema',
+      );
+    }
+  }
+
   private normalizeRut(rut?: string | null): string | null {
     if (rut === undefined || rut === null) {
       return null;
@@ -397,6 +410,8 @@ export class StudentsService {
         throw new NotFoundException('Student not found');
       }
 
+      this.assertLegacyPlan(student);
+
       const willBeActive = !student.active;
 
       // 1. Actualizar estado del alumno y usuario
@@ -487,6 +502,8 @@ export class StudentsService {
       throw new NotFoundException('Student not found');
     }
 
+    this.assertLegacyPlan(student);
+
     const plan = student.plan;
 
     // ==============================
@@ -559,6 +576,8 @@ export class StudentsService {
       throw new NotFoundException('Student not found');
     }
 
+    this.assertLegacyPlan(student);
+
     if (student.plan.type !== 'FREE') {
       throw new BadRequestException('Solo planes FREE pueden usar esto');
     }
@@ -598,6 +617,8 @@ export class StudentsService {
     if (!student) {
       throw new NotFoundException('Student not found');
     }
+
+    this.assertLegacyPlan(student);
 
     // Actualizar nombre
     if (dto.firstName !== undefined) {

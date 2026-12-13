@@ -69,6 +69,16 @@ export class AttendanceService {
     if (!student || !student.active || !student.user || !student.user.active) {
       throw new BadRequestException('Alumno inactivo o cuenta bloqueada');
     }
+    if (
+      !student.plan ||
+      student.plan.active !== true ||
+      student.plan.commercialType !== null ||
+      student.plan.frequencyType !== 'WEEKLY'
+    ) {
+      throw new BadRequestException(
+        'Este plan requiere la nueva versión del sistema',
+      );
+    }
   }
 
   // =====================================================
@@ -91,7 +101,7 @@ export class AttendanceService {
   async generateForBooking(bookingId: number, date: string, userId: number) {
     const booking = await this.bookingRepo.findOne({
       where: { id: bookingId },
-      relations: ['student', 'student.user'],
+      relations: ['student', 'student.user', 'student.plan'],
     });
 
     if (!booking) {
@@ -119,7 +129,7 @@ export class AttendanceService {
   async generateForFree(freeId: number, date: string, userId: number) {
     const free = await this.freeRepo.findOne({
       where: { id: freeId },
-      relations: ['student', 'student.user'],
+      relations: ['student', 'student.user', 'student.plan'],
     });
 
     if (!free) {
@@ -259,6 +269,7 @@ export class AttendanceService {
         .getRepository(Student)
         .createQueryBuilder('student')
         .leftJoinAndSelect('student.user', 'user')
+        .leftJoinAndSelect('student.plan', 'plan')
         .where("SPLIT_PART(student.rut, '-', 1) = :rut", { rut })
         .getOne();
 
@@ -410,6 +421,7 @@ export class AttendanceService {
           relations: [
             'student',
             'student.user',
+            'student.plan',
             'slot',
             'slot.teacher',
             'slot.teacher.user',
@@ -443,7 +455,7 @@ export class AttendanceService {
       else if (record.referenceType === 'FREE') {
         const free = await manager.getRepository(FreeSchedule).findOne({
           where: { id: record.referenceId },
-          relations: ['student', 'student.user'],
+          relations: ['student', 'student.user', 'student.plan'],
         });
 
         if (!free) {

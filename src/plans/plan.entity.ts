@@ -18,6 +18,15 @@ export class Plan {
   @Column()
   classesPerWeek: number;
 
+  @Column({ type: 'varchar', length: 30, nullable: true })
+  commercialType: string | null;
+
+  @Column({ type: 'varchar', length: 20, default: 'WEEKLY' })
+  frequencyType: string;
+
+  @Column({ type: 'boolean', default: true })
+  active: boolean;
+
   // 🔥 NUEVO
   @Column({
     type: 'enum',

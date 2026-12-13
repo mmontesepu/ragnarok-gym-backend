@@ -147,6 +147,7 @@ export class BookingsService {
         'slot.teacher.user',
         'student',
         'student.user',
+        'student.plan',
       ],
     });
 
@@ -167,6 +168,17 @@ export class BookingsService {
 
     if (!booking.student?.active || !booking.student.user?.active) {
       throw new BadRequestException('El alumno se encuentra inactivo');
+    }
+
+    if (
+      !booking.student.plan ||
+      booking.student.plan.active !== true ||
+      booking.student.plan.commercialType !== null ||
+      booking.student.plan.frequencyType !== 'WEEKLY'
+    ) {
+      throw new BadRequestException(
+        'Este plan requiere la nueva versión del sistema',
+      );
     }
 
     if (booking.date !== getTodayChile()) {
@@ -585,6 +597,17 @@ export class BookingsService {
 
     if (!student.plan) {
       throw new BadRequestException('Alumno sin plan asignado');
+    }
+
+    if (
+      !student.plan ||
+      student.plan.active !== true ||
+      student.plan.commercialType !== null ||
+      student.plan.frequencyType !== 'WEEKLY'
+    ) {
+      throw new BadRequestException(
+        'Este plan requiere la nueva versión del sistema',
+      );
     }
 
     if (expectedPlan && student.plan.type !== expectedPlan) {

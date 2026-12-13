@@ -34,6 +34,17 @@ export class FreeScheduleService {
       throw new BadRequestException('Alumno no encontrado o inactivo');
     }
 
+    if (
+      !student.plan ||
+      student.plan.active !== true ||
+      student.plan.commercialType !== null ||
+      student.plan.frequencyType !== 'WEEKLY'
+    ) {
+      throw new BadRequestException(
+        'Este plan requiere la nueva versión del sistema',
+      );
+    }
+
     if (student.plan?.type !== 'FREE') {
       throw new BadRequestException(
         'Solo alumnos con plan FREE pueden utilizar esta agenda',
@@ -97,6 +108,14 @@ export class FreeScheduleService {
     if (!student || !student.active) {
       throw new BadRequestException('Alumno no disponible');
     }
+
+    const current = this.validateStudent(
+      await manager.getRepository(Student).findOne({
+        where: { id: studentId },
+        relations: ['user', 'plan'],
+      }),
+    );
+    return current;
   }
 
   // =====================================================
@@ -123,7 +142,8 @@ export class FreeScheduleService {
     this.validateSchedule(student, date, hour);
 
     return this.repo.manager.transaction(async (manager) => {
-      await this.lockStudent(manager, studentId);
+      const currentStudent = await this.lockStudent(manager, studentId);
+      this.validateSchedule(currentStudent, date, hour);
 
       const repository = manager.getRepository(FreeSchedule);
 
@@ -217,7 +237,13 @@ export class FreeScheduleService {
     }
 
     return this.repo.manager.transaction(async (manager) => {
-      await this.lockStudent(manager, student.id);
+      const currentStudent = await this.lockStudent(manager, student.id);
+      if (currentStudent.user.id !== userId) {
+        throw new BadRequestException('Alumno no disponible');
+      }
+      for (const [date, hour] of requested) {
+        this.validateSchedule(currentStudent, date, hour);
+      }
 
       const repository = manager.getRepository(FreeSchedule);
 

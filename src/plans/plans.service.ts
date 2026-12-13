@@ -1,7 +1,7 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, IsNull } from 'typeorm';
 
 import { Plan, PlanType } from './plan.entity';
 import { PlanSchedule } from './plan-schedule.entity';
@@ -204,6 +204,11 @@ export class PlansService {
 
   findAll() {
     return this.planRepository.find({
+      where: {
+        active: true,
+        commercialType: IsNull(),
+        frequencyType: 'WEEKLY',
+      },
       relations: ['schedules'],
     });
   }
@@ -214,7 +219,12 @@ export class PlansService {
 
   findOne(id: number) {
     return this.planRepository.findOne({
-      where: { id },
+      where: {
+        id,
+        active: true,
+        commercialType: IsNull(),
+        frequencyType: 'WEEKLY',
+      },
       relations: ['schedules'],
     });
   }
@@ -224,6 +234,11 @@ export class PlansService {
   // =====================================================
 
   remove(id: number) {
-    return this.planRepository.delete(id);
+    return this.planRepository.delete({
+      id,
+      active: true,
+      commercialType: IsNull(),
+      frequencyType: 'WEEKLY',
+    });
   }
 }
