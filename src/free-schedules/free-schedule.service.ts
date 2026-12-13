@@ -42,6 +42,7 @@ export class FreeScheduleService {
       );
     }
 
+    if (this.subscriptionsService.usesSubscription(student.plan)) this.subscriptionsService.ensureWritesEnabled();
     return student;
   }
 

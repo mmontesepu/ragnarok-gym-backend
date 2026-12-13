@@ -181,6 +181,10 @@ export class BookingsService {
       throw new BadRequestException('Estado de asistencia inválido');
     }
 
+    await this.subscriptionsService.validateAttendanceSubscription(
+      this.dataSource.manager, booking.student, booking.subscriptionId ?? null, booking.date,
+    );
+
     // Operación idempotente.
 
     if (booking.status === status) {
@@ -591,6 +595,8 @@ export class BookingsService {
     if (!student.plan) {
       throw new BadRequestException('Alumno sin plan asignado');
     }
+
+    if (this.subscriptionsService.usesSubscription(student.plan)) this.subscriptionsService.ensureWritesEnabled();
 
     if (expectedPlan && student.plan.type !== expectedPlan) {
       throw new BadRequestException(

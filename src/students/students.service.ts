@@ -493,6 +493,9 @@ export class StudentsService {
     try {
       const student = await this.lockStudent(queryRunner.manager, studentId);
 
+      if (this.usesSubscription(student.plan) && process.env.SUBSCRIPTIONS_WRITE_ENABLED !== 'true') {
+        throw new BadRequestException('Mensualidades no habilitadas');
+      }
       const willBeActive = !student.active;
 
       // 1. Actualizar estado del alumno y usuario
@@ -869,6 +872,9 @@ export class StudentsService {
           student.weekDays = [];
         }
         if (dto.active !== undefined) {
+          if (dto.active !== student.active && this.usesSubscription(student.plan) && process.env.SUBSCRIPTIONS_WRITE_ENABLED !== 'true') {
+            throw new BadRequestException('Mensualidades no habilitadas');
+          }
           student.active = dto.active;
           if (!dto.active) await this.clearFutureBookings(manager, student.id);
 

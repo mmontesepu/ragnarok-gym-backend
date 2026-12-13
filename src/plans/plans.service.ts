@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, IsNull } from 'typeorm';
 
 import {
   Plan,
@@ -528,7 +528,9 @@ export class PlansService {
 
   findAll() {
     return this.planRepository.find({
-      where: { active: true },
+      where: process.env.SUBSCRIPTIONS_WRITE_ENABLED === 'true'
+        ? { active: true }
+        : { active: true, commercialType: IsNull(), frequencyType: PlanFrequencyType.WEEKLY },
       relations: ['schedules'],
     });
   }
@@ -572,7 +574,16 @@ export class PlansService {
   }
 
   async remove(id: number) {
-    const result = await this.planRepository.update(id, { active: false });
+    const result = await this.planRepository.manager.transaction(async (manager) => {
+      const plan = await manager.getRepository(Plan).findOne({ where: { id } });
+      if (!plan) throw new NotFoundException('Plan no encontrado');
+      if (plan.commercialType !== null && process.env.SUBSCRIPTIONS_WRITE_ENABLED !== 'true') {
+        throw new ServiceUnavailableException('Planes comerciales no habilitados');
+      }
+      const assigned = await manager.query('SELECT 1 FROM students WHERE "planId" = $1 LIMIT 1', [id]);
+      if (assigned.length) throw new BadRequestException('El plan tiene alumnos asociados');
+      return manager.getRepository(Plan).update(id, { active: false });
+    });
 
     if (!result.affected) {
       throw new NotFoundException('Plan no encontrado');

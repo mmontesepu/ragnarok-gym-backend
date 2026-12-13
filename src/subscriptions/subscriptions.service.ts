@@ -31,11 +31,10 @@ import {
   PlanFrequencyType,
 } from '../plans/plan.entity';
 
-import { Booking, BookingStatus } from '../bookings/booking.entity';
+import { Booking } from '../bookings/booking.entity';
 
 import {
   FreeSchedule,
-  FreeScheduleStatus,
 } from '../free-schedules/free-schedule.entity';
 
 import { CreateSubscriptionDto } from './dto/create-subscription.dto';
@@ -61,7 +60,7 @@ export class SubscriptionsService {
   // PROTECCIÓN TEMPORAL DE ESCRITURA
   // =====================================================
 
-  private ensureWritesEnabled(): void {
+  ensureWritesEnabled(): void {
     if (process.env.SUBSCRIPTIONS_WRITE_ENABLED !== 'true') {
       throw new ServiceUnavailableException(
         'La contratación de mensualidades aún no está habilitada',
@@ -558,60 +557,18 @@ export class SubscriptionsService {
       throw new NotFoundException('Mensualidad no encontrada');
     }
 
-    const bookingRepo = em.getRepository(Booking);
-
-    const freeRepo = em.getRepository(FreeSchedule);
-
-    const [booked, attended, absent, freeBooked, freeAttended, freeAbsent] =
-      await Promise.all([
-        bookingRepo.count({
-          where: {
-            subscriptionId,
-            status: BookingStatus.BOOKED,
-          },
-        }),
-
-        bookingRepo.count({
-          where: {
-            subscriptionId,
-            status: BookingStatus.ATTENDED,
-          },
-        }),
-
-        bookingRepo.count({
-          where: {
-            subscriptionId,
-            status: BookingStatus.ABSENT,
-          },
-        }),
-
-        freeRepo.count({
-          where: {
-            subscriptionId,
-            status: FreeScheduleStatus.BOOKED,
-          },
-        }),
-
-        freeRepo.count({
-          where: {
-            subscriptionId,
-            status: FreeScheduleStatus.ATTENDED,
-          },
-        }),
-
-        freeRepo.count({
-          where: {
-            subscriptionId,
-            status: FreeScheduleStatus.ABSENT,
-          },
-        }),
-      ]);
-
-    const reservedClasses = booked + freeBooked;
-
-    const attendedClasses = attended + freeAttended;
-
-    const absentClasses = absent + freeAbsent;
+    const [counts] = await em.query(`
+      SELECT COUNT(*) FILTER (WHERE status = 'BOOKED') AS booked,
+             COUNT(*) FILTER (WHERE status = 'ATTENDED') AS attended,
+             COUNT(*) FILTER (WHERE status = 'ABSENT') AS absent
+      FROM (
+        SELECT status::text AS status FROM bookings WHERE "subscriptionId" = $1
+        UNION ALL
+        SELECT status::text AS status FROM free_schedules WHERE "subscriptionId" = $1
+      ) reservations`, [subscriptionId]);
+    const reservedClasses = Number(counts.booked);
+    const attendedClasses = Number(counts.attended);
+    const absentClasses = Number(counts.absent);
 
     const consumedClasses = reservedClasses + attendedClasses + absentClasses;
 
@@ -845,6 +802,16 @@ export class SubscriptionsService {
   // =====================================================
   // OBTENER MENSUALIDAD PARA UNA RESERVA
   // =====================================================
+
+  async validateAttendanceSubscription(manager: EntityManager, student: Student, subscriptionId: number | null, date: string): Promise<void> {
+    if (!student.plan) throw new BadRequestException('Alumno sin plan');
+    if (!this.usesSubscription(student.plan) && subscriptionId == null) return;
+    this.ensureWritesEnabled();
+    const subscription = await this.findActive(student.id, date, manager);
+    if (!subscription || subscription.id !== subscriptionId || subscription.planId !== student.plan.id) {
+      throw new BadRequestException('Mensualidad de reserva no vigente');
+    }
+  }
 
   async resolveBookingSubscription(
     manager: EntityManager,

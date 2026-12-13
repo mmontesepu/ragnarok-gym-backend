@@ -179,6 +179,9 @@ export class AttendanceService {
     const required =
       student.plan.frequencyType === PlanFrequencyType.MONTHLY ||
       student.plan.commercialType === CommercialPlanType.GYM_RAT;
+    if ((required || subscriptionId != null) && process.env.SUBSCRIPTIONS_WRITE_ENABLED !== 'true') {
+      throw new BadRequestException('Mensualidades no habilitadas');
+    }
     if (subscriptionId == null) {
       if (required)
         throw new BadRequestException('Reserva sin mensualidad asociada');
