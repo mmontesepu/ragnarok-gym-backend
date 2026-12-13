@@ -25,7 +25,12 @@ import { SubscriptionsModule } from './subscriptions/subscriptions.module';
       type: 'postgres',
       url: process.env.DATABASE_URL,
       autoLoadEntities: true,
-      synchronize: process.env.DB_SYNCHRONIZE === 'true',
+
+      // Protección de la base de datos productiva
+      synchronize: false,
+      dropSchema: false,
+      migrationsRun: false,
+
       ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false,
     }),
 
@@ -57,6 +62,6 @@ import { SubscriptionsModule } from './subscriptions/subscriptions.module';
 
     SubscriptionsModule,
   ],
-  providers: [SeedService], // 👈 IMPORTANTE
+  providers: [SeedService],
 })
 export class AppModule {}
