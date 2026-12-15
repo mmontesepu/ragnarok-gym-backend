@@ -444,6 +444,14 @@ export class PlansService {
 
     return this.planRepository.manager.transaction(async (manager) => {
       const repository = manager.getRepository(Plan);
+      if (usesSubscription && active) {
+        await manager.query('SELECT pg_advisory_xact_lock(7419201)');
+        const existing = await repository.findOne({ where: {
+          commercialType: commercialType ?? IsNull(), frequencyType,
+          classesPerMonth: classesPerMonth ?? IsNull(), active: true,
+        }});
+        if (existing) throw new BadRequestException('Ya existe un plan comercial activo con esta modalidad y saldo');
+      }
 
       const plan = repository.create({
         name: data.name.trim(),

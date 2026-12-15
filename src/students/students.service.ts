@@ -5,6 +5,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 
+import { isEmail } from 'class-validator';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   Repository,
@@ -199,6 +200,9 @@ export class StudentsService {
         detail?: string;
       };
 
+      if (dbError.code === '23505' && dbError.detail?.includes('(email)')) {
+        throw new ConflictException('El correo ya está registrado');
+      }
       if (dbError.code === '23505' && dbError.detail?.includes('(rut)')) {
         throw new ConflictException(
           'Ya existe un alumno registrado con ese RUT',
@@ -698,6 +702,20 @@ export class StudentsService {
     try {
       return await this.dataSource.transaction(async (manager) => {
         const student = await this.lockStudent(manager, studentId);
+        if (dto.email !== undefined) {
+          if (typeof dto.email !== 'string' || !isEmail(dto.email.trim())) {
+            throw new BadRequestException('Correo electrónico inválido');
+          }
+          const email = dto.email.trim();
+          if (email !== student.user.email) {
+            const duplicate = await manager.getRepository(User).createQueryBuilder('u')
+              .where('LOWER(u.email) = LOWER(:email)', { email })
+              .andWhere('u.id <> :id', { id: student.user.id }).getOne();
+            if (duplicate) throw new ConflictException('El correo ya está registrado');
+            await manager.update(User, student.user.id, { email });
+            student.user.email = email;
+          }
+        }
         const originalPlan = student.plan;
         if (
           dto.planId !== undefined &&

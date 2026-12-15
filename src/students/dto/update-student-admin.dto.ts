@@ -1,7 +1,11 @@
-import { IsOptional, IsString, IsNumber } from 'class-validator';
+import { IsOptional, IsString, IsNumber, IsEmail } from 'class-validator';
 import { StudentTurn } from '../student.entity';
 
 export class UpdateStudentAdminDto {
+  @IsOptional()
+  @IsEmail()
+  email?: string;
+
   @IsOptional()
   @IsString()
   firstName?: string;
