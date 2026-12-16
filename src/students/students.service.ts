@@ -792,7 +792,7 @@ export class StudentsService {
         // ACTUALIZAR PLAN
         // ======================================================
 
-        if (dto.planId) {
+        if (changesAssignment && dto.planId) {
           const plan = await this.plansService.findOne(dto.planId);
 
           if (!plan) {
@@ -812,7 +812,7 @@ export class StudentsService {
         // ACTUALIZAR PROFESOR Y HORARIO
         // ======================================================
 
-        if (student.plan.requiresTeacher) {
+        if (changesAssignment && student.plan.requiresTeacher) {
           if (dto.teacherId) {
             const teacher = await this.teachersService.findOne(dto.teacherId);
 
@@ -903,7 +903,9 @@ export class StudentsService {
           }
         }
 
-        return await manager.save(Student, student);
+        const saved = await manager.save(Student, student);
+        const { password: _password, ...safeUser } = student.user;
+        return { ...saved, user: safeUser };
       });
     } catch (error) {
       this.handleStudentSaveError(error);
